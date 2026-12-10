@@ -386,17 +386,71 @@ rag_with_gemini/
 
 ## 🚧 Limitations
 
-This is a deliberately small MVP so the core pattern stays easy to follow:
+> 🎯 **The MVP is intentionally incomplete.** These limitations are **design boundaries, not accidental omissions**. Each one was left out on purpose so the core flow (ingest → embed → retrieve → answer) stays easy to read and explain. Adding every production feature now would hide that core lesson.
 
-- 📄 Only `.txt` and `.md` files (no PDF, OCR or Office formats).
-- ⏳ Indexing runs inside the upload request (no background jobs).
-- 🔓 No authentication or multi-user permissions.
-- 🖥️ No frontend; use Swagger UI or `curl`.
-- 🧱 No database migrations (tables are created at startup).
-- 💾 SQLite and embedded Qdrant are local to one machine.
-- 🌐 Every upload, search and answer calls the Gemini API, so documents leave your machine and use API quota.
+Each limitation below says what it means in practice and how a production system would address it.
 
-**Natural next steps:** hybrid lexical plus semantic search, a reranker, background indexing, more file types, authentication, and observability.
+### 📥 Ingestion
+
+**📄 Only text and Markdown files are supported**
+- **In practice:** uploads must be `.txt` or `.md` and valid UTF-8. PDF, Word, HTML and scanned images are rejected with `400`. Markdown is read as plain text, so headings and lists are not used for structure.
+- **➡️ Production path:** add parsers per format (PDF text extraction, OCR for scans, Office documents) behind `DocumentLoader`, the only class that would need to change.
+
+**⏳ Indexing runs inside the upload request**
+- **In practice:** `POST /documents/upload` waits until every chunk is embedded and stored. Large files mean slow responses and a risk of client timeouts. There is also no upload size limit: the whole file is read into memory.
+- **➡️ Production path:** return `202 Accepted` right away and index in a background worker (task queue), with a status the client can poll. Enforce a maximum file size.
+
+### 🔗 Data consistency
+
+**🧩 SQLite and Qdrant are coordinated by application code, not a distributed transaction**
+- **In practice:** consistency relies on careful ordering and compensation. Embeddings are created before anything is written, and SQLite chunks are removed if the Qdrant write fails. If the process crashes between the two writes, a document can be left half-indexed in the `uploaded` state.
+- **➡️ Production path:** an outbox pattern or idempotent retryable jobs, plus a periodic reconciliation task. Chunk ids are shared between SQLite and Qdrant, so comparing the two stores is straightforward.
+
+### 🔒 Security
+
+**🔓 No authentication, authorization, or per-user document isolation**
+- **In practice:** anyone who can reach the API can upload, read, search and delete **every** document. All documents live in one shared Qdrant collection.
+- **➡️ Production path:** authentication (OAuth2 / API keys), per-user or per-tenant ownership in SQLite, and an owner filter on every Qdrant query.
+
+> ⚠️ **Keep it local.** By default uvicorn listens only on `127.0.0.1`. Don't expose this API to a network without adding authentication first.
+
+### 🔎 Retrieval quality
+
+**🔤 No hybrid lexical plus semantic search**
+- **In practice:** search matches meaning, not exact words. It handles paraphrases well, but can miss exact identifiers such as error codes, invoice numbers, function names or rare proper nouns.
+- **➡️ Production path:** combine keyword search (BM25) with vector search and merge the rankings (for example, reciprocal rank fusion). Qdrant supports sparse vectors for this.
+
+**🏅 No reranker for improving the ordering of retrieved chunks**
+- **In practice:** results are ordered only by cosine similarity between vectors. There is also no minimum score, so Qdrant always returns the closest chunks, even when none of them is relevant.
+- **➡️ Production path:** retrieve a wider candidate set, then reorder it with a reranker model that reads the question and each chunk together. Add a calibrated score threshold to drop weak matches.
+
+### 🧬 Embedding model lifecycle
+
+**🏷️ No model version tracking for embeddings**
+- **In practice:** vectors don't record which model produced them. The app refuses to start if the vector **size** changes, but if you switch to a different model with the **same** size (768), old and new vectors would be mixed silently and search quality would degrade without any warning.
+- **➡️ Production path:** store the model name and version with each collection or vector, and check it at startup and at query time.
+
+**🔄 No reindexing workflow when the embedding model changes**
+- **In practice:** changing `EMBEDDING_MODEL` or `EMBEDDING_VECTOR_SIZE` means deleting the collection (or using a new `QDRANT_COLLECTION`) and uploading every document again by hand.
+- **➡️ Production path:** a reindex job that rebuilds vectors into a new collection from the stored files, then switches traffic with a collection alias, with no downtime.
+
+### 🖥️ User experience and operations
+
+**🙈 No UI**
+- **In practice:** you interact through the Swagger UI at `/docs` or with `curl`.
+- **➡️ Production path:** a web frontend with upload, search, chat-style questions and clickable sources.
+
+**📉 No observability beyond basic logging**
+- **In practice:** logs go to the console. Gemini errors and unexpected ingestion failures are logged, but there are no metrics, tracing, request ids, or tracking of latency, token usage and cost.
+- **➡️ Production path:** structured logs, metrics (latency, error rate, Gemini usage), distributed tracing, and dashboards with alerts.
+
+### 🧱 Other boundaries
+
+- **🗃️ No database migrations.** Tables are created at startup; schema changes need a migration tool such as Alembic.
+- **💾 Single machine.** SQLite and embedded Qdrant are local files. Embedded Qdrant also allows only one process at a time.
+- **🌐 Documents leave your machine.** Every upload, search and answer calls the Gemini API, which uses quota and sends text to Google. Keep this in mind for confidential data.
+
+> 💡 **Tip:** these boundaries make good exercises. Each "Production path" above is a self-contained improvement that can be added without redesigning the rest of the application.
 
 ---
 
