@@ -1,243 +1,428 @@
-# semantic-search-mvp
+<div align="center">
 
-`semantic-search-mvp` is a small local semantic search API for documents.
+# 🔎 Semantic Search & RAG with Gemini
 
-It lets you upload `.txt` and `.md` files, extracts their text, splits the text
-into chunks, creates embeddings, stores metadata in SQLite, stores vectors in
-Qdrant, and searches those chunks through a FastAPI API. It can also answer a
-question with Google Gemini, grounded on the retrieved chunks. Both embeddings
-(`gemini-embedding-2`) and answers (`gemini-3.5-flash`) use the Gemini API
-through the official `google-genai` SDK.
+**Upload documents, search them by meaning, and get answers grounded in your own text.**
 
-The project is intentionally simple. It is meant to be easy to run, test, and
-explain in a practical AI book.
+A small, async FastAPI service that indexes `.txt` and `.md` files with Gemini embeddings, stores vectors in Qdrant, and answers questions with `gemini-3.5-flash`, always showing the sources behind each answer.
 
-## Architecture
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)
+![Gemini](https://img.shields.io/badge/Google_Gemini-google--genai-4285F4?logo=googlegemini&logoColor=white)
+![Qdrant](https://img.shields.io/badge/Qdrant-1.12.6-DC244C?logo=qdrant&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-SQLAlchemy_2.x-003B57?logo=sqlite&logoColor=white)
+![uv](https://img.shields.io/badge/uv-package_manager-DE5FE9?logo=uv&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-68_passing-brightgreen?logo=pytest&logoColor=white)
+![Ruff](https://img.shields.io/badge/lint-ruff-D7FF64?logo=ruff&logoColor=black)
+![mypy](https://img.shields.io/badge/types-mypy-2A6DB2)
 
-```text
-Client
-  |
-  | HTTP
-  v
-FastAPI routes
-  |
-  +--> SQLite repository -----> SQLite metadata database
-  |
-  +--> IngestionService
-  |       |
-  |       +--> DocumentLoader
-  |       +--> WordChunker
-  |       +--> EmbeddingService
-  |       +--> VectorStore ----> Qdrant vectors
-  |
-  +--> RetrievalService
-  |       |
-  |       +--> EmbeddingService
-  |       +--> VectorStore ----> Qdrant search
-  |
-  +--> RAGService
-          |
-          +--> RetrievalService
-          +--> LLMService -----> Gemini API (generate_content)
+</div>
 
-EmbeddingService ----> Gemini API (embed_content)
+> 📖 **Companion code for Chapter 7** of *Applied AI with LLMs* (Apress, 2026). The book text describes a local Ollama setup; this folder is the **Gemini port**, where both embeddings and generation use the Gemini API.
+
+---
+
+## 📑 Table of Contents
+
+- [✨ Key Features](#-key-features)
+- [🏗️ Architecture Overview](#️-architecture-overview)
+- [📋 Prerequisites](#-prerequisites)
+- [🚀 Quick Start](#-quick-start)
+- [🧪 Testing the API](#-testing-the-api)
+- [⚙️ Configuration](#️-configuration)
+- [🛡️ Error Handling](#️-error-handling)
+- [✅ Running the Test Suite](#-running-the-test-suite)
+- [📁 Repository Structure](#-repository-structure)
+- [🚧 Limitations](#-limitations)
+- [🤝 Contributing](#-contributing)
+- [📄 License](#-license)
+
+---
+
+## ✨ Key Features
+
+- 🔍 **Semantic search**: finds chunks by meaning, not keywords ("get money back for a work trip" finds "business travel reimbursement").
+- 💬 **Grounded answers (RAG)**: Gemini answers *only* from retrieved chunks and says "I don't know" when the documents don't contain the answer.
+- 📎 **Always cites sources**: every `/ask` response includes the chunks, scores and filenames behind the answer.
+- ⚡ **Fully async**: async routes, async SQLAlchemy (`aiosqlite`), async Qdrant client and the Gemini SDK's async API.
+- 🧱 **Clean layers**: routes handle HTTP only, services hold the logic, repositories handle SQLite, and one class wraps Qdrant.
+- 🛡️ **Resilient Gemini calls**: timeouts, automatic retries with backoff, and one place that maps failures to `502 / 503 / 504`.
+- 🔒 **Secret-safe**: the API key is a `SecretStr`, lives only in `.env`, and never appears in logs.
+- 🐳 **Docker optional**: run Qdrant as a container *or* embedded inside the app with one setting.
+- 🧪 **68 offline tests**: no API key, network or Qdrant server needed.
+
+---
+
+## 🏗️ Architecture Overview
+
+FastAPI contains no business logic. Routes validate input and delegate to services. **SQLite** stores document metadata, **Qdrant** stores vectors, and **Gemini** creates embeddings and writes answers. `/search` never calls the generation model.
+
+```mermaid
+flowchart LR
+    U["👤 Client<br/>curl / Swagger UI"] -->|HTTP| API["⚡ FastAPI routes<br/>/documents /search /ask"]
+
+    API --> ING["📥 IngestionService"]
+    API --> RET["🔎 RetrievalService"]
+    API --> RAG["💬 RAGService"]
+
+    ING --> LOAD["DocumentLoader"]
+    ING --> CHUNK["WordChunker"]
+    ING --> EMB["EmbeddingService"]
+    ING --> REPO[("🗄️ SQLite<br/>documents + chunks")]
+    ING --> VS[("🧭 Qdrant<br/>vectors")]
+
+    RET --> EMB
+    RET --> VS
+    RAG --> RET
+    RAG --> LLM["LLMService"]
+
+    EMB -->|embed_content| G["✨ Gemini API<br/>gemini-embedding-2"]
+    LLM -->|generate_content| G2["✨ Gemini API<br/>gemini-3.5-flash"]
 ```
 
-## Requirements
+### 📥 Upload flow
 
-- Python 3.12 or newer
-- `uv`
-- A Gemini API key from Google AI Studio (https://aistudio.google.com/apikey)
-- Docker Compose or a Podman-compatible Compose command, **or** embedded Qdrant
-  via `QDRANT_PATH` (no server needed)
+```mermaid
+sequenceDiagram
+    actor User
+    participant API as FastAPI
+    participant DB as SQLite
+    participant G as Gemini
+    participant Q as Qdrant
 
-## Setup
+    User->>API: POST /documents/upload (.txt / .md)
+    API->>DB: create document (status: uploaded)
+    API->>API: save file, read text, split into chunks
+    API->>G: embed chunks (batches of 100)
+    G-->>API: 768-dim vectors
+    API->>DB: store chunk metadata
+    API->>Q: upsert vectors
+    API->>DB: status = indexed
+    API-->>User: 201 Created (chunks_indexed)
+```
 
-Install dependencies:
+### 💬 Ask flow
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant API as FastAPI
+    participant G as Gemini
+    participant Q as Qdrant
+
+    User->>API: POST /ask {"question": "..."}
+    API->>G: embed question
+    G-->>API: query vector
+    API->>Q: nearest chunks (cosine)
+    Q-->>API: top_k chunks + scores
+    API->>G: grounded prompt (context + question)
+    G-->>API: answer
+    API-->>User: answer + source chunks
+```
+
+> 💡 **Tip:** `/search` returns only the retrieved chunks. When an answer looks wrong, check `/search` first: if the wrong chunks come back, the problem is retrieval, not the model.
+
+---
+
+## 📋 Prerequisites
+
+| Requirement | Why | Notes |
+| :--- | :--- | :--- |
+| 🐍 **Python 3.12** | Runtime | Installed automatically by `uv` (pinned in `.python-version`) |
+| 📦 **[uv](https://docs.astral.sh/uv/)** | Dependencies and commands | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| 🔑 **Gemini API key** | Embeddings and answers | Create one at [Google AI Studio](https://aistudio.google.com/apikey) |
+| 🐳 **Docker** *(optional)* | Run Qdrant as a server | Not needed if you use embedded Qdrant |
+
+---
+
+## 🚀 Quick Start
+
+### 1️⃣ Clone the repository
+
+```bash
+git clone https://github.com/Apress/Applied-AI-with-LLMs.git
+cd Applied-AI-with-LLMs/rag_with_gemini
+```
+
+### 2️⃣ Install dependencies
 
 ```bash
 uv sync
 ```
 
-Create `.env` and set your key:
+### 3️⃣ Configure your environment
 
 ```bash
 cp .env.example .env
-# then edit .env and set GEMINI_API_KEY=...
 ```
 
-Start Qdrant:
+Edit `.env` and set your key:
+
+```bash
+GEMINI_API_KEY=your_key_here
+```
+
+> 🔒 **Security:** `.env` is gitignored. Never paste your key into code, issues, pull requests or chat. If it leaks, revoke it in AI Studio and create a new one.
+
+### 4️⃣ Choose how to run Qdrant
+
+<table>
+<tr>
+<th>🅰️ Embedded (no Docker)</th>
+<th>🅱️ Server with Docker Compose</th>
+</tr>
+<tr>
+<td>
+
+Add this to `.env`:
+
+```bash
+QDRANT_PATH=./data/qdrant
+```
+
+Qdrant runs inside the API process and stores vectors in that folder.
+
+</td>
+<td>
+
+Leave `QDRANT_PATH` empty and run:
 
 ```bash
 docker compose up -d
 ```
 
-If you use Podman Compose, run the equivalent command for your environment.
-Without Docker, set `QDRANT_PATH=./data/qdrant` in `.env` and Qdrant will run
-embedded inside the API process instead.
+Qdrant listens on `localhost:6333`.
 
-Run the API:
+</td>
+</tr>
+</table>
+
+> ⚠️ **Note:** embedded mode allows only **one process** at a time, so don't use several uvicorn workers with it.
+
+### 5️⃣ Start the API
 
 ```bash
 uv run uvicorn app.main:app --reload
 ```
 
-The API will create the local `data/` directory, SQLite tables, and upload
-directory automatically. It will also ensure that the Qdrant collection exists
-at startup.
+On startup the app creates the SQLite tables, the upload folder and the Qdrant collection.
 
-## Configuration
+| URL | What you get |
+| :--- | :--- |
+| http://localhost:8000/docs | 📘 Interactive Swagger UI |
+| http://localhost:8000/health | ❤️ Health check |
 
-All values have defaults except `GEMINI_API_KEY`, which is required for
-uploads, `/search`, and `/ask`. Copy `.env.example` to `.env` and edit the values.
+> 🇪🇸 ¿Prefieres la guía en español? Consulta [`start-rag.md`](start-rag.md).
 
-Default values:
+---
 
-```text
-DATABASE_URL=sqlite+aiosqlite:///./data/app.db
-QDRANT_HOST=localhost
-QDRANT_PORT=6333
-QDRANT_PATH=            # empty = use QDRANT_HOST/PORT server
-QDRANT_COLLECTION=documents
-GEMINI_API_KEY=         # required
-GEMINI_MODEL=gemini-3.5-flash
-GEMINI_TIMEOUT_SECONDS=120
-GEMINI_MAX_ATTEMPTS=3     # SDK retries with backoff on 429/5xx
-EMBEDDING_MODEL=gemini-embedding-2
-EMBEDDING_VECTOR_SIZE=768
-UPLOAD_DIR=app/storage/uploaded_docs
-```
+## 🧪 Testing the API
 
-`gemini-embedding-2` produces 3072-dimensional vectors by default; the app asks
-for 768 via `output_dimensionality` (Gemini normalizes truncated vectors). If you
-change `EMBEDDING_VECTOR_SIZE` or the embedding model, delete the Qdrant
-collection (or use a new `QDRANT_COLLECTION`) and re-upload documents. The app
-refuses to start if an existing collection has a different vector size.
+Run these in a second terminal while the API is running. You can also try every call in the Swagger UI at `/docs`.
 
-## API Examples
+| Endpoint | Purpose |
+| :--- | :--- |
+| `GET /health` | API health check |
+| `POST /documents/upload` | Save, chunk, embed and index a `.txt` or `.md` file |
+| `GET /documents` | List documents and their status |
+| `GET /documents/{id}` | One document with its chunk metadata |
+| `DELETE /documents/{id}` | Delete metadata, vectors and the file |
+| `POST /search` | Return the most relevant chunks for a query |
+| `POST /ask` | Retrieve chunks and answer with Gemini |
 
-Health check:
+**1. Upload the sample documents**
 
 ```bash
-curl http://localhost:8000/health
+for f in travel_policy security_policy engineering_guidelines; do
+  curl -X POST http://localhost:8000/documents/upload \
+    -F "file=@example_documents/$f.md"
+done
 ```
 
-Upload a document:
-
-```bash
-curl -X POST http://localhost:8000/documents/upload \
-  -F "file=@example_documents/travel_policy.md"
+```json
+{"document_id": "e4c3f9af-...", "filename": "travel_policy.md", "chunks_indexed": 1, "status": "indexed"}
 ```
 
-List documents:
-
-```bash
-curl http://localhost:8000/documents
-```
-
-Get one document and its chunks:
-
-```bash
-curl http://localhost:8000/documents/<document_id>
-```
-
-Search:
+**2. Search by meaning**
 
 ```bash
 curl -X POST http://localhost:8000/search \
   -H "Content-Type: application/json" \
-  -d '{"query":"Can I get reimbursed for an international business trip?","top_k":5}'
+  -d '{"query": "get money back for a work trip", "top_k": 3}'
 ```
 
-Ask a grounded question with Gemini:
+```text
+0.741  travel_policy.md          <- best match, despite sharing almost no words
+0.563  security_policy.md
+0.530  engineering_guidelines.md
+```
+
+**3. Ask a grounded question**
 
 ```bash
 curl -X POST http://localhost:8000/ask \
   -H "Content-Type: application/json" \
-  -d '{"question":"What should I do after a security incident?","top_k":5}'
+  -d '{"question": "What should I do after a security incident?", "top_k": 3}'
 ```
 
-Delete a document:
+```json
+{
+  "answer": "Report it as soon as it is discovered, notify the security team, preserve evidence, and avoid changing affected systems... Source: security_policy.md chunk 0",
+  "sources": [{ "filename": "security_policy.md", "chunk_index": 0, "score": 0.745, "text": "..." }]
+}
+```
+
+**4. Delete a document**
 
 ```bash
-curl -X DELETE http://localhost:8000/documents/<document_id>
+curl -X DELETE http://localhost:8000/documents/<document_id>   # 204 No Content
 ```
 
-## Gemini
+> 💡 **Tip:** ask something the documents don't cover, such as "What is the capital of Australia?". The model should answer that it doesn't know instead of using its own knowledge. Full results from a live run are in [`results.md`](results.md).
 
-Uploads, `/search`, and `/ask` call the Gemini API with `GEMINI_API_KEY`.
-`/search` only embeds the query; it never calls the generation model.
+---
 
-Error mapping for `/search` and `/ask`:
+## ⚙️ Configuration
 
-- `GEMINI_API_KEY` not set: HTTP 503
-- Gemini unreachable, rate-limited (429), or overloaded (503): HTTP 503
-- Request exceeds `GEMINI_TIMEOUT_SECONDS`: HTTP 504
-- Other Gemini API errors (e.g. invalid key, bad request): HTTP 502
+All settings are environment variables (or `.env` entries) read by `pydantic-settings`. Only `GEMINI_API_KEY` is required.
 
-During upload, an embedding failure marks the document `failed` and returns 500.
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| 🔑 `GEMINI_API_KEY` | *(none)* | **Required.** Gemini API key. |
+| 🤖 `GEMINI_MODEL` | `gemini-3.5-flash` | Model that writes `/ask` answers. |
+| ⏱️ `GEMINI_TIMEOUT_SECONDS` | `120` | Maximum wait per Gemini call. |
+| 🔁 `GEMINI_MAX_ATTEMPTS` | `3` | Attempts with backoff on 408 / 429 / 5xx. |
+| 🧮 `EMBEDDING_MODEL` | `gemini-embedding-2` | Embedding model. |
+| 📐 `EMBEDDING_VECTOR_SIZE` | `768` | Vector size (128 to 3072). Must match the Qdrant collection. |
+| 🧭 `QDRANT_PATH` | *(empty)* | If set, run Qdrant embedded at this path. |
+| 🌐 `QDRANT_HOST` / `QDRANT_PORT` | `localhost` / `6333` | Qdrant server (when `QDRANT_PATH` is empty). |
+| 🗂️ `QDRANT_COLLECTION` | `documents` | Collection name. |
+| 🗄️ `DATABASE_URL` | `sqlite+aiosqlite:///./data/app.db` | Metadata database. |
+| 📤 `UPLOAD_DIR` | `app/storage/uploaded_docs` | Where uploaded files are stored. |
 
-## Ingestion Pipeline
+> ⚠️ **Changing the embedding model or `EMBEDDING_VECTOR_SIZE`?** Existing vectors become incompatible. The app refuses to start if the stored collection has a different size. Delete the collection or set a new `QDRANT_COLLECTION`, then re-upload your documents.
 
-When a file is uploaded:
+---
 
-1. The route saves the file under `app/storage/uploaded_docs/`.
-2. A document row is created in SQLite with status `uploaded`.
-3. `DocumentLoader` reads UTF-8 text from `.txt` or `.md`.
-4. `WordChunker` splits text into ordered overlapping chunks.
-5. `EmbeddingService` embeds chunks with Gemini (batches of 100, `title: <filename> | text: ...` prefix).
-6. Chunk metadata is written to SQLite.
-7. Vectors and payloads are upserted into Qdrant.
-8. The document status is updated to `indexed`.
+## 🛡️ Error Handling
 
-If ingestion fails, the document is marked `failed`. If vector indexing fails
-after chunks were written, the SQLite chunks are removed.
+Gemini failures are translated in one place (`app/api/errors.py`), so every route behaves the same way.
 
-## Query Pipeline
+| Situation | HTTP status |
+| :--- | :--- |
+| `GEMINI_API_KEY` not set | `503` |
+| Gemini unreachable, rate limited (429) or overloaded (503) | `503` |
+| Gemini did not answer within the timeout | `504` |
+| Other Gemini errors (invalid key, bad request) | `502` |
+| Empty query or question, unsupported file type, empty document | `400` |
+| Document not found | `404` |
+| `top_k` outside 1 to 50 | `422` |
 
-For `/search`:
+During upload, a failure at any step marks the document `failed`. If saving to Qdrant fails after the chunks were stored, the SQLite chunks are removed so the two stores stay consistent.
 
-1. The query is embedded with the same Gemini embedding model, using the
-   `task: search result | query: ...` prefix.
-2. Qdrant searches the vector collection with cosine similarity.
-3. The API returns ranked chunks with scores and metadata.
+---
 
-For `/ask`:
+## ✅ Running the Test Suite
 
-1. `RAGService` uses `RetrievalService` to get relevant chunks.
-2. The chunks are formatted into a grounded prompt.
-3. `LLMService` calls Gemini `generate_content` with `GEMINI_MODEL`.
-4. The response includes the answer and the source chunks.
-
-## Quick start
-
-See [`start-rag.md`](start-rag.md) for a step-by-step startup guide (in Spanish).
-
-## Tests
-
-Run the test suite:
+The 68 tests are **offline**. They use a fake Gemini client, temporary SQLite and in-memory Qdrant, so they need no API key, Docker or network and use no quota.
 
 ```bash
-uv run pytest
+uv run pytest                          # all tests
+uv run pytest tests/test_api.py -v     # one file, verbose
+uv run pytest -k "search"              # filter by name
 ```
 
-Unit tests use temporary SQLite databases and fakes for heavy services. They do
-not require Qdrant or a Gemini API key; the Gemini client is replaced by fakes.
+Code quality checks (both should report no problems):
 
-## Limitations
+```bash
+uv run ruff check app tests            # lint
+uv run mypy app                        # static types
+```
 
-- Only `.txt` and `.md` files are supported.
-- Indexing runs in the request path.
-- There is no authentication or multi-user permission model.
-- There is no frontend.
-- There are no database migrations.
-- The default SQLite database is local to one machine.
+> 💡 **Tip:** `tests/test_api.py` drives the real app end to end through `httpx.ASGITransport`, so it's the best example to copy when adding tests.
 
-## Production Evolution
+---
 
-A production system could add background indexing, file type expansion, proper
-migrations, authentication, observability, retry policies, richer deletion and
-reindexing workflows, model version tracking, and stronger operational controls.
-Those pieces are deliberately left out of this MVP so the core semantic search
-flow stays clear.
+## 📁 Repository Structure
 
+```text
+rag_with_gemini/
+├── app/
+│   ├── main.py                  # FastAPI app and startup/shutdown
+│   ├── api/
+│   │   ├── dependencies.py      # dependency wiring (settings, clients, services)
+│   │   ├── errors.py            # Gemini errors -> 502 / 503 / 504
+│   │   ├── documents.py         # upload, list, detail, delete
+│   │   ├── search.py            # POST /search
+│   │   └── ask.py               # POST /ask
+│   ├── core/
+│   │   ├── config.py            # settings from environment
+│   │   └── database.py          # async SQLAlchemy engine and sessions
+│   ├── db/
+│   │   ├── models.py            # Document, DocumentChunk, DocumentStatus
+│   │   └── repositories.py      # DocumentRepository
+│   ├── schemas/                 # Pydantic request/response models
+│   ├── services/
+│   │   ├── gemini.py            # Gemini client, retries, error mapping
+│   │   ├── embedding_service.py # document and query embeddings
+│   │   ├── llm_service.py       # answer generation
+│   │   ├── chunker.py           # word-based chunking with overlap
+│   │   ├── document_loader.py   # .txt / .md reader
+│   │   ├── ingestion_service.py # load -> chunk -> embed -> store
+│   │   ├── retrieval_service.py # query -> embedding -> Qdrant search
+│   │   ├── rag_service.py       # grounded prompt + answer
+│   │   └── vector_store.py      # Qdrant wrapper
+│   └── storage/uploaded_docs/   # uploaded files (gitignored)
+├── data/                        # SQLite DB and embedded Qdrant (gitignored)
+├── example_documents/           # sample corpus for testing
+├── tests/                       # 68 offline tests (fakes in tests/fakes.py)
+├── docker-compose.yml           # optional Qdrant server
+├── pyproject.toml               # dependencies, ruff and mypy config
+├── start-rag.md                 # startup guide (Spanish)
+├── results.md                   # recorded test results
+├── CLAUDE.md                    # guidance for AI coding assistants
+└── .env.example                 # configuration template
+```
+
+---
+
+## 🚧 Limitations
+
+This is a deliberately small MVP so the core pattern stays easy to follow:
+
+- 📄 Only `.txt` and `.md` files (no PDF, OCR or Office formats).
+- ⏳ Indexing runs inside the upload request (no background jobs).
+- 🔓 No authentication or multi-user permissions.
+- 🖥️ No frontend; use Swagger UI or `curl`.
+- 🧱 No database migrations (tables are created at startup).
+- 💾 SQLite and embedded Qdrant are local to one machine.
+- 🌐 Every upload, search and answer calls the Gemini API, so documents leave your machine and use API quota.
+
+**Natural next steps:** hybrid lexical plus semantic search, a reranker, background indexing, more file types, authentication, and observability.
+
+---
+
+## 🤝 Contributing
+
+Contributions that fix bugs, restore broken examples, correct typos or improve clarity are welcome. Please read the repository's [Contribution guide](../Contribution.md) first.
+
+1. 🍴 Fork the repository and create a branch (`git checkout -b my_code_contribution`).
+2. 🧪 Run `uv run pytest`, `uv run ruff check app tests` and `uv run mypy app` and make sure all pass.
+3. 📝 Commit with a clear message describing the change.
+4. 🔀 Open a pull request.
+
+> 🔒 **Never include API keys, tokens or `.env` files in a pull request.**
+
+---
+
+## 📄 License
+
+This repository accompanies the Apress book *Applied AI with LLMs: Create, Deploy, and Monetize Intelligent Applications* by Furio Piccinini and Antonio Ceppellini. Copyright of the source code belongs to the author(s). The repository does not currently include a `LICENSE` file; see the [Contribution guide](../Contribution.md) for the terms on forking and contributing.
+
+---
+
+<div align="center">
+
+Built with ❤️ using FastAPI, Qdrant and Google Gemini
+
+</div>
