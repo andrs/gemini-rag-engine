@@ -30,10 +30,13 @@ class EmbeddingService:
         return vectors
 
     async def _embed(self, inputs: list[str]) -> list[list[float]]:
+        # gemini-embedding-2 is multimodal: a plain list of strings is merged into
+        # ONE embedding. Wrapping each text in its own Content gives one vector each.
+        contents = [types.Content(parts=[types.Part(text=text)]) for text in inputs]
         response = await call_gemini(
             self.client.aio.models.embed_content(
                 model=self.model,
-                contents=inputs,
+                contents=contents,
                 config=types.EmbedContentConfig(output_dimensionality=self.dimensions),
             )
         )

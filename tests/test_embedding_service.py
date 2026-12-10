@@ -13,7 +13,7 @@ pytestmark = pytest.mark.anyio
 class ShortResponseModels(FakeGeminiModels):
     """Returns one embedding fewer than requested."""
 
-    async def embed_content(self, *, model: str, contents: list[str], config: Any) -> SimpleNamespace:
+    async def embed_content(self, *, model: str, contents: list[Any], config: Any) -> SimpleNamespace:
         response = await super().embed_content(model=model, contents=contents, config=config)
         return SimpleNamespace(embeddings=response.embeddings[:-1])
 

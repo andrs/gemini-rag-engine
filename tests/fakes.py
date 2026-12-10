@@ -26,13 +26,15 @@ class FakeGeminiModels:
             raise self.error
         return SimpleNamespace(text=self.answer)
 
-    async def embed_content(self, *, model: str, contents: list[str], config: Any) -> SimpleNamespace:
-        self.embed_calls.append({"model": model, "contents": list(contents), "config": config})
+    async def embed_content(self, *, model: str, contents: list[Any], config: Any) -> SimpleNamespace:
+        # The service sends one types.Content per text; record the plain strings.
+        texts = [content.parts[0].text for content in contents]
+        self.embed_calls.append({"model": model, "contents": texts, "config": config})
         if self.error is not None:
             raise self.error
         dimensions = config.output_dimensionality
         return SimpleNamespace(
-            embeddings=[SimpleNamespace(values=bag_of_words_vector(text, dimensions)) for text in contents]
+            embeddings=[SimpleNamespace(values=bag_of_words_vector(text, dimensions)) for text in texts]
         )
 
 
