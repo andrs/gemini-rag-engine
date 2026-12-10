@@ -41,3 +41,7 @@ app/storage/uploaded_docs/*
 .idea/
 .vscode/
 *.swp
+
+# Private documents dropped in the ingest folder
+inbox/*
+!inbox/.gitkeep
