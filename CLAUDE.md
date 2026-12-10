@@ -4,18 +4,18 @@ This file gives Claude Code guidance for working in this folder.
 
 ## Project
 
-`semantic-search-mvp` is the companion code for **Chapter 7, "Semantic Search Engine with RAG"**, of the Applied AI with LLMs book. It's a small local FastAPI service that:
+`semantic-search-mvp` is a small local FastAPI service for semantic search and RAG over private documents. It:
 
 - ingests `.txt` and `.md` files,
 - chunks and embeds them with Gemini (`gemini-embedding-2`, 768 dims),
 - stores metadata in SQLite and vectors in Qdrant,
 - serves semantic search (`/search`) and grounded RAG answers (`/ask`) through Gemini (`gemini-3.5-flash`), using the official `google-genai` SDK.
 
-This is teaching code. **Keep it simple and readable.** Each part should be easy to explain in a book. Don't add frameworks such as LangChain or LlamaIndex, background workers, auth, or migrations unless asked. The README's "Limitations" section lists the scope cuts that were made on purpose.
+This is teaching code. **Keep it simple and readable.** Each part should be easy to read and explain. Don't add frameworks such as LangChain or LlamaIndex, background workers, auth, or migrations unless asked. The README's "Limitations" section lists the scope cuts that were made on purpose.
 
-> Note: the book chapter text describes Ollama + sentence-transformers. This folder is the Gemini port: both embeddings and generation go through the Gemini API. Ollama and sentence-transformers are no longer dependencies.
+> Note: both embeddings and generation go through the Gemini API. Ollama and sentence-transformers are not dependencies.
 
-**Scope rule:** all changes go inside this folder (`rag_with_gemini/`). Don't edit sibling chapter folders in the repo.
+**Scope rule:** all changes go inside this folder (`rag_with_gemini/`). Don't edit sibling project folders in the repo.
 
 ## Commands
 
@@ -73,4 +73,4 @@ Layers, from the outside in:
 - If you change endpoints, config keys, or pipeline behavior, update `README.md` and `.env.example` too, since they're the reader-facing docs.
 - Never hard-code or log the API key. It lives only in `.env`.
 - Runtime artifacts are gitignored (`data/*.db`, `app/storage/uploaded_docs/*`, `.env`, `qdrant_data/`). Don't commit them.
-- `example_documents/` holds the sample corpus used in the chapter (travel, security, engineering policies).
+- `example_documents/` holds the sample corpus (travel, security, engineering policies).

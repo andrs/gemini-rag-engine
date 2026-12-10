@@ -18,8 +18,6 @@ A small, async FastAPI service that indexes `.txt` and `.md` files with Gemini e
 
 </div>
 
-> 📖 **Companion code for Chapter 7** of *Applied AI with LLMs* (Apress, 2026). The book text describes a local Ollama setup; this folder is the **Gemini port**, where both embeddings and generation use the Gemini API.
-
 ---
 
 ## 📑 Table of Contents
@@ -417,7 +415,7 @@ Contributions that fix bugs, restore broken examples, correct typos or improve c
 
 ## 📄 License
 
-This repository accompanies the Apress book *Applied AI with LLMs: Create, Deploy, and Monetize Intelligent Applications* by Furio Piccinini and Antonio Ceppellini. Copyright of the source code belongs to the author(s). The repository does not currently include a `LICENSE` file; see the [Contribution guide](../Contribution.md) for the terms on forking and contributing.
+This project does not currently include a `LICENSE` file. See the [Contribution guide](../Contribution.md) for the terms on forking and contributing.
 
 ---
 
