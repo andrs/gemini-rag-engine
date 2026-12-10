@@ -473,6 +473,12 @@ This project does not currently include a `LICENSE` file. See the [Contribution 
 
 ---
 
+## ⭐ Support
+
+Did this project help you learn something new? 🎓 If you found the idea useful and enjoyed it, a star on the repo would make my day! 🌟🙏 It's a small gesture that helps others discover it, and it keeps me motivated to build more. 🚀😊
+
+---
+
 <div align="center">
 
 Built with ❤️ using FastAPI, Qdrant and Google Gemini
