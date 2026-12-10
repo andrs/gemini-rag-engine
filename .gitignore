@@ -1,0 +1,43 @@
+# --- Secrets: never commit API keys ---
+.env
+.env.*
+!.env.example
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# --- Virtual environments (uv) ---
+.venv/
+
+# --- Test, lint and type-check caches ---
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# --- Runtime data: SQLite database and its journal files ---
+data/*.db
+data/*.db-journal
+data/*.db-shm
+data/*.db-wal
+data/*.sqlite3
+
+# --- Runtime data: embedded Qdrant (QDRANT_PATH) and Docker volumes ---
+data/qdrant/
+qdrant_storage/
+qdrant_data/
+
+# --- Runtime data: uploaded documents (keep the folder itself) ---
+app/storage/uploaded_docs/*
+!app/storage/uploaded_docs/.gitkeep
+
+# --- Editors and OS files ---
+.DS_Store
+.idea/
+.vscode/
+*.swp
